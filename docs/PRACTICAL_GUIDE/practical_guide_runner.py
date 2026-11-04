@@ -450,10 +450,10 @@ def _draw_params_panel(painter, x, y, w, h, title, sub, param_text, notes=""):
 
 def compose_4panel(module_id, display, inputs, result, context, param_text,
                    out_path, subtitle="", notes="", extent=None):
-    img = QImage(QSize(PANEL_W * 2, PANEL_H * 2 + HEADER_H), QImage.Format_ARGB32_Premultiplied)
+    img = QImage(QSize(PANEL_W * 2, PANEL_H * 2 + HEADER_H), QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(QColor(PAPER))
     p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
     if extent is None:
         extent = _extent_of(inputs + result + context, 1.08)

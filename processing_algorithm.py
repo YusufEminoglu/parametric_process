@@ -67,7 +67,7 @@ def _plot_geometry(ring: list, block: QgsGeometry) -> QgsGeometry:
     if block is not None and not block.isEmpty():
         clipped = geom.intersection(block)
         if clipped and not clipped.isEmpty():
-            polygons = clipped.convertToType(QgsWkbTypes.PolygonGeometry, True)
+            polygons = clipped.convertToType(QgsWkbTypes.GeometryType.PolygonGeometry, True)
             geom = polygons if polygons and not polygons.isEmpty() else QgsGeometry()
         else:
             geom = QgsGeometry()
@@ -890,7 +890,7 @@ class ProceduralShapeGrammarAlgorithm(QgsProcessingAlgorithm):
         fields.append(QgsField('lot_area', QVariant.Double))
 
         (sink, dest_id) = self.parameterAsSink(
-            parameters, 'OUTPUT', context, fields, QgsWkbTypes.MultiPolygon, source.sourceCrs()
+            parameters, 'OUTPUT', context, fields, QgsWkbTypes.Type.MultiPolygon, source.sourceCrs()
         )
 
         features = list(source.getFeatures())
@@ -1327,7 +1327,7 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
 
         (sink_plots, dest_plots) = self.parameterAsSink(
             parameters, 'OUTPUT_PLOTS', context, plot_fields,
-            QgsWkbTypes.MultiPolygon, source.sourceCrs()
+            QgsWkbTypes.Type.MultiPolygon, source.sourceCrs()
         )
 
         fbc_fields = QgsFields()
@@ -1340,7 +1340,7 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
 
         (sink_fbc, dest_fbc) = self.parameterAsSink(
             parameters, 'OUTPUT_FBC', context, fbc_fields,
-            QgsWkbTypes.MultiPolygon, source.sourceCrs()
+            QgsWkbTypes.Type.MultiPolygon, source.sourceCrs()
         )
 
         pipeline = PpudPipeline()
