@@ -1,5 +1,9 @@
 # Changelog - Parametric Process
 
+## [3.3.3] - 2026-11-13
+
+- Source code and issue tracker links (repository, tracker) now point to the public GitLab repository: https://gitlab.com/geophilo1/parametric_process
+
 ## [3.3.2] - 2026-11-04
 
 - Qt6/QGIS 4 compatibility: enum names scoped as the QGIS Hub Qt6 check asks (geometry and WKB types; also in the practical-guide script); works on QGIS 3 and 4, no change in behaviour.
