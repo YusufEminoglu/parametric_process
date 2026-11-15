@@ -561,7 +561,6 @@ def build_interactive(g: Guide) -> str:
   every screenshot produced by the plugin in a real QGIS runtime on real urban data.</p>
   <p><a href="https://plugins.qgis.org/plugins/zero2cartolab/">QGIS Plugin Hub</a> ·
   <a href="../REFERENCE_MANUAL.html">Reference Manual</a> ·
-  <a href="https://github.com/YusufEminoglu/zero2cartolab">GitHub</a> ·
   <a href="https://gitlab.com/geophilo1/zero2cartolab">GitLab</a></p>
   <p style="opacity:.65">© 2026 Yusuf Eminoğlu · GEOPHILO · GPL-3.0</p>
 </footer>
@@ -769,7 +768,7 @@ Parametric Process Practical Guide · {esc(title)} · version {esc(meta.get('ver
 Every screenshot produced by the plugin in a real QGIS runtime on real urban data.<br>
 © 2026 Yusuf Eminoğlu · GEOPHILO · GPL-3.0 ·
 <a href="https://plugins.qgis.org/plugins/zero2cartolab/">Plugin Hub</a> ·
-<a href="https://github.com/YusufEminoglu/zero2cartolab">GitHub</a>
+<a href="https://gitlab.com/geophilo1/zero2cartolab">GitLab</a>
 </div>
 </body></html>""")
     return "".join(out)
