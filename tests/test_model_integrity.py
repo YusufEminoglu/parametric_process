@@ -116,6 +116,82 @@ class OrganicSubdivisionTests(unittest.TestCase):
         self.assertEqual(counts, {1})
 
 
+def _inside(ring, x, y):
+    hit = False
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        if (a["y"] > y) != (b["y"] > y) and x < a["x"] + (y - a["y"]) * (b["x"] - a["x"]) / (b["y"] - a["y"]):
+            hit = not hit
+    return hit
+
+
+class GridAndHybridSubdivisionTests(unittest.TestCase):
+    BLOCKS = {
+        "rectangle": _ring((0, 0), (120, 0), (120, 80), (0, 80)),
+        "l-block": _ring((0, 0), (120, 0), (120, 40), (40, 40), (40, 120), (0, 120)),
+    }
+
+    def _assert_covered_once(self, block, plots, angle, courtyard=False):
+        """Every sample point inside the block lies in one plot, every point outside in none."""
+        c, s = math.cos(math.radians(-angle)), math.sin(math.radians(-angle))
+        # back to the unturned block, where the sample points are
+        plots = [[{"x": (p["x"] - 5e5) * c - (p["y"] - 4.25e6) * s,
+                   "y": (p["x"] - 5e5) * s + (p["y"] - 4.25e6) * c} for p in plot] for plot in plots]
+        for i in range(-10, 46):
+            for j in range(-10, 46):
+                x, y = i * 4 + 1.013, j * 4 + 1.517
+                hits = sum(_inside(plot, x, y) for plot in plots)
+                if courtyard:
+                    self.assertLessEqual(hits, int(_inside(block, x, y)), (x, y))
+                else:
+                    self.assertEqual(hits, int(_inside(block, x, y)), (x, y))
+
+    def test_plots_cover_turned_blocks_once(self):
+        for name, block in self.BLOCKS.items():
+            for strategy in ("grid", "hybrid"):
+                for angle in (0, 17, 30, 45, 60, 90, 133):
+                    with self.subTest(block=name, strategy=strategy, angle=angle):
+                        plots = subdivide_parcel_block_strategy(_turned(block, angle), strategy)
+                        self.assertGreater(len(plots), 6)
+                        total = sum(map(calculate_polygon_area, plots))
+                        self.assertAlmostEqual(total / calculate_polygon_area(block), 1.0, places=4)
+                        self._assert_covered_once(block, plots, angle)
+                        self.assertGreater(min(map(calculate_polygon_area, plots)), 59.9)
+
+    def test_perimeter_plots_stay_inside_a_concave_block(self):
+        block = self.BLOCKS["l-block"]
+        for angle in (0, 30, 133):
+            plots = subdivide_parcel_block_strategy(_turned(block, angle), "perimeter")
+            self._assert_covered_once(block, plots, angle, courtyard=True)
+
+    def test_blocks_parallel_to_the_map_keep_their_grid(self):
+        # six columns of 20 m in two rows of 40 m; four columns in four rows of 30 m
+        for width, height, columns, rows in ((120, 80, 6, 2), (80, 120, 4, 4)):
+            block = _ring((0, 0), (width, 0), (width, height), (0, height))
+            w, h = width / columns, height / rows
+            expected = {frozenset((x, y) for x in (c * w, c * w + w) for y in (r * h, r * h + h))
+                        for c in range(columns) for r in range(rows)}
+            plots = subdivide_parcel_block_strategy(block, "grid")
+            self.assertEqual({frozenset((round(p["x"], 6), round(p["y"], 6)) for p in plot) for plot in plots}, expected)
+
+    def test_pipeline_plot_area_does_not_exceed_a_turned_block(self):
+        # 2,000 m2: at 60 degrees the plots added up to 3,775 m2 (grid) and 3,261 m2 (hybrid)
+        for strategy in ("grid", "hybrid"):
+            for angle in (0, 30, 60):
+                block = _turned(_ring((0, 0), (50, 0), (50, 40), (0, 40)), angle)
+                plots = PpudPipeline(seed=1).stage1_plot_layout(block, strategy=strategy)
+                self.assertAlmostEqual(sum(p["area_m2"] for p in plots), 2000.0, delta=1.0, msg=f"{strategy} {angle}")
+
+
+class StrategyDefaultsTests(unittest.TestCase):
+    def test_a_small_block_does_not_change_the_next_one(self):
+        # A 25 x 20 m block falls back to frontage lots of its own width; that width stayed as the default
+        block = _ring((0, 0), (80, 0), (80, 60), (0, 60))
+        before = [p["ring"] for p in PpudPipeline(seed=1).stage1_plot_layout(block, strategy="frontage")]
+        PpudPipeline(seed=1).stage1_plot_layout(_ring((0, 0), (25, 0), (25, 20), (0, 20)), strategy="grid")
+        after = [p["ring"] for p in PpudPipeline(seed=1).stage1_plot_layout(block, strategy="frontage")]
+        self.assertEqual(before, after)
+
+
 class LotCentreTests(unittest.TestCase):
     def test_a_closed_ring_does_not_count_its_first_corner_twice(self):
         # 80 x 60 m in lots of 20 x 60 m: the first centre is (10, 30), it was (8, 24)

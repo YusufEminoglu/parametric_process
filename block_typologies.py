@@ -111,8 +111,8 @@ def suggest_building_typologies(block_typology_name: str) -> List[str]:
 
 
 def get_strategy_defaults(strategy: str) -> Dict[str, Any]:
-    """Return default parameters for a subdivision strategy."""
-    return STRATEGY_PARAM_DEFAULTS.get(strategy, STRATEGY_PARAM_DEFAULTS["frontage"])
+    """Return default parameters for a subdivision strategy, as a copy the caller may change."""
+    return dict(STRATEGY_PARAM_DEFAULTS.get(strategy, STRATEGY_PARAM_DEFAULTS["frontage"]))
 
 
 def get_plot_count_range(block_typology_name: str) -> tuple:

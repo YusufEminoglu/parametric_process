@@ -199,6 +199,16 @@ try:
     half = len(plan) // 2
     assert [a[3:7] for a in plan[:half]] != [a[3:7] for a in plan[half:]], "equal blocks got the same plan"
 
+    # The area written for a plot is the area drawn, also on blocks at an angle.
+    for strategy in (1, 5):
+        ctx, res = run_alg("ppud_pipeline", {
+            "INPUT": angles, "STRATEGY": strategy, "INCREMENTAL_STEPS": 1, "CLIMATE_FEEDBACK": 1,
+            "OUTPUT_PLOTS": "memory:", "OUTPUT_FBC": "memory:"})
+        plots = list(ctx.getMapLayer(res["OUTPUT_PLOTS"]).getFeatures())
+        wrong = [(round(f["area_m2"]), round(f.geometry().area())) for f in plots
+                 if abs(f["area_m2"] - f.geometry().area()) > 0.2]
+        assert plots and not wrong, f"strategy {strategy}: {len(wrong)} of {len(plots)} plots, written and drawn area {wrong[:5]}"
+
     # District coupling is per building: a tall block south of a low one
     # shades it at noon; the tall one is not shaded; values differ by feature.
     district = polygon_layer("district", [
