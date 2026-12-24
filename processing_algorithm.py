@@ -58,12 +58,21 @@ def _ring_to_geometry(ring: list) -> QgsGeometry:
 def _plot_geometry(ring: list, block: QgsGeometry) -> QgsGeometry:
     """A generated plot ring as a multipolygon clipped to its parent block.
 
-    The subdividers join edge points to the block centroid, which on a
+    Some subdividers join edge points to the block centroid, which on a
     concave block can reach outside it; clipping keeps every plot inside.
+    A straight cut through a concave block can leave parts joined only along
+    the cut line; makeValid separates them (GEOS refuses the raw ring).
     """
     geom = _ring_to_geometry(ring)
     if geom.isEmpty():
         return geom
+    if not geom.isGeosValid():
+        # keep the polygons only: makeValid returns the shared cut line as well
+        parts = [part for part in geom.makeValid().asGeometryCollection()
+                 if part.type() == QgsWkbTypes.GeometryType.PolygonGeometry]
+        geom = QgsGeometry.unaryUnion(parts) if parts else QgsGeometry()
+        if geom.isEmpty():
+            return geom
     if block is not None and not block.isEmpty():
         clipped = geom.intersection(block)
         if clipped and not clipped.isEmpty():
@@ -829,10 +838,10 @@ class ProceduralShapeGrammarAlgorithm(QgsProcessingAlgorithm):
 
             "<p><b>Subdivision algorithm.</b> The frontage-based strategy finds the "
             "longest edge of the block polygon, computes the number of equal divisions "
-            "(max_len / target_frontage, clamped 1-6), and creates trapezoidal sub-lots "
-            "by connecting edge split points to the block centroid. Each sub-lot ring is "
-            "a quadrilateral: [edge_split_i, edge_split_i+1, centroid_projection_i+1, "
-            "centroid_projection_i]. Lots smaller than min_lot_area*0.5 are discarded. "
+            "(max_len / target_frontage, clamped 1-6), and cuts the block at right angles to "
+            "that edge at the division points. The lots cover the whole block without gaps "
+            "or overlaps, so their areas sum to the block area. If a lot would be smaller than "
+            "min_lot_area*0.5, fewer and wider lots are made. "
             "This produces regular row-house-style plots typical of 19th-century planned "
             "extensions (ensanche, gridiron suburbs).</p>"
 
@@ -1282,6 +1291,12 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
             )
         )
         self.addParameter(
+            QgsProcessingParameterNumber(
+                'SEED', 'Random seed (same seed and inputs give the same plan)',
+                QgsProcessingParameterNumber.Type.Integer, 42, minValue=0, maxValue=2147483646
+            )
+        )
+        self.addParameter(
             QgsProcessingParameterFeatureSink('OUTPUT_PLOTS', 'PPUD Subdivided Plots Layer')
         )
         self.addParameter(
@@ -1297,6 +1312,7 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
         max_height = self.parameterAsDouble(parameters, 'MAX_HEIGHT', context)
         incremental_steps = self.parameterAsInt(parameters, 'INCREMENTAL_STEPS', context)
         climate_feedback = self.parameterAsEnum(parameters, 'CLIMATE_FEEDBACK', context) == 0
+        seed = self.parameterAsInt(parameters, 'SEED', context)
 
         block_typologies_list = ['PerimeterBlock', 'LinearBlock', 'PavilionBlock', 'OrganicBlock', 'HybridBlock']
         strategies_list = ['frontage', 'grid', 'perimeter', 'organic', 'radial', 'hybrid']
@@ -1343,7 +1359,7 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
             QgsWkbTypes.Type.MultiPolygon, source.sourceCrs()
         )
 
-        pipeline = PpudPipeline()
+        feedback.pushInfo(f"Random seed: {seed}")
         total_blocks = len(features)
 
         for b_idx, feature in enumerate(features):
@@ -1358,6 +1374,8 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
             if not ring:
                 continue
 
+            # One generator per block (seed + position), so blocks do not repeat each other
+            pipeline = PpudPipeline(seed=seed + b_idx)
             result = pipeline.run_full_pipeline(ring, {
                 "strategy": strategy,
                 "block_typology": block_typology_name,

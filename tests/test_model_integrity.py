@@ -26,6 +26,8 @@ from parametric_process.nsga2_engine import (
     run_moead_optimization,
     run_spea2_optimization,
 )
+from parametric_process.ppud_pipeline import run_ppud_pipeline
+from parametric_process.procedural_grammar import calculate_polygon_area, subdivide_parcel_block
 from parametric_process.server import ParametricProcessServer
 
 
@@ -47,6 +49,44 @@ class RandomGeneratorTests(unittest.TestCase):
         self.assertLess(value, 1.0)
         rng._state = ((0x7FFFFFFF - c) * pow(a, -1, m)) % m
         self.assertIn(rng.choice(["a", "b", "c"]), ["a", "b", "c"])
+
+
+def _ring(*points):
+    return [{"x": float(x), "y": float(y)} for x, y in points]
+
+
+class FrontageSubdivisionTests(unittest.TestCase):
+    def test_lots_cover_the_block(self):
+        # 50 x 20 m: two frontages of 25 m, two lots of 500 m2 (the lots used to cover 400 of 1,000 m2)
+        lots = subdivide_parcel_block(_ring((0, 0), (50, 0), (50, 20), (0, 20)))
+        self.assertEqual([round(calculate_polygon_area(lot), 6) for lot in lots], [500.0, 500.0])
+
+    def test_lots_cover_oblique_and_concave_blocks(self):
+        trapezoid = _ring((0, 0), (90, 30), (70, 70), (5, 45))
+        l_block = _ring((0, 0), (120, 0), (120, 40), (40, 40), (40, 120), (0, 120), (0, 0))
+        for ring in (trapezoid, list(reversed(trapezoid)), l_block):
+            lots = subdivide_parcel_block(ring)
+            self.assertGreater(len(lots), 1)
+            self.assertAlmostEqual(sum(map(calculate_polygon_area, lots)), calculate_polygon_area(ring), places=6)
+
+    def test_narrow_ends_give_fewer_lots_instead_of_lost_land(self):
+        # a triangle: six strips would leave an end of 1/36 of the area
+        ring = _ring((0, 0), (120, 0), (0, 30))
+        lots = subdivide_parcel_block(ring)
+        self.assertGreaterEqual(min(map(calculate_polygon_area, lots)), 125.0)
+        self.assertAlmostEqual(sum(map(calculate_polygon_area, lots)), 1800.0, places=6)
+
+
+class PpudSeedTests(unittest.TestCase):
+    def _plan(self, seed):
+        result = run_ppud_pipeline(_ring((0, 0), (80, 0), (80, 60), (0, 60)), "grid", seed=seed)
+        return [cp["genotype"] for cp in result["stage2_configured"]]
+
+    def test_the_same_seed_gives_the_same_plan(self):
+        self.assertEqual(self._plan(42), self._plan(42))
+
+    def test_another_seed_gives_another_plan(self):
+        self.assertNotEqual(self._plan(42), self._plan(43))
 
 
 class PhenotypeDirectionTests(unittest.TestCase):

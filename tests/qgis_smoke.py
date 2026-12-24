@@ -140,6 +140,31 @@ try:
         outside = lot.geometry().difference(block_geom).area()
         assert outside < 1e-6, f"sub-lot reaches {outside:.1f} m2 outside its block"
         assert abs(lot["lot_area"] - lot.geometry().area()) < 0.1
+    covered = sum(lot.geometry().area() for lot in lots.getFeatures())
+    assert abs(covered - block_geom.area()) < 1e-6, f"lots cover {covered:.1f} of {block_geom.area():.1f} m2"
+
+    # A block with a notch: the cuts at 20 m steps leave lots of two parts.
+    notched = [(0, 0), (120, 0), (120, 60), (110, 60), (50, 20), (30, 60), (0, 60), (0, 0)]
+    comb = polygon_layer("comb", [(notched, {}), ([(0, 0), (0, 120), (60, 120), (60, 105), (15, 95), (60, 70),
+                                                    (60, 40), (15, 30), (60, 10), (60, 0), (0, 0)], {})])
+    ctx, res = run_alg("procedural_shape_grammar", {"INPUT": comb, "FRONTAGE": 18.0, "OUTPUT": "memory:"})
+    covered = sum(lot.geometry().area() for lot in ctx.getMapLayer(res["OUTPUT"]).getFeatures())
+    expected = sum(f.geometry().area() for f in comb.getFeatures())
+    assert abs(covered - expected) < 1e-6, f"lots cover {covered:.1f} of {expected:.1f} m2"
+
+    # The PPUD pipeline has a seed: the same seed gives the same plan, two equal blocks differ.
+    pair = polygon_layer("pair", [(box(0, 0, 80, 60), {}), (box(200, 0, 80, 60), {})])
+
+    def ppud_plan(**extra):
+        plan_ctx, plan_res = run_alg("ppud_pipeline", {
+            "INPUT": pair, "STRATEGY": 1, "OUTPUT_PLOTS": "memory:", "OUTPUT_FBC": "memory:", **extra})
+        return [f.attributes() for f in plan_ctx.getMapLayer(plan_res["OUTPUT_PLOTS"]).getFeatures()]
+
+    plan = ppud_plan()
+    assert plan and plan == ppud_plan(SEED=42), "the default seed does not repeat the plan"
+    assert plan != ppud_plan(SEED=7), "the seed has no effect"
+    half = len(plan) // 2
+    assert [a[3:7] for a in plan[:half]] != [a[3:7] for a in plan[half:]], "equal blocks got the same plan"
 
     # District coupling is per building: a tall block south of a low one
     # shades it at noon; the tall one is not shaded; values differ by feature.

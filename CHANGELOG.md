@@ -1,5 +1,12 @@
 # Changelog - Parametric Process
 
+## [Unreleased]
+
+### Fixed
+
+- **Frontage lots cover the whole block.** The Shape Grammar Block Subdivider (tool 4) and the `frontage` strategy joined the edge points to the block centroid, so the lots covered 400 of the 1,000 m² of a 50 x 20 m block and were slanted. The block is now cut at right angles to its longest edge; the lot areas sum to the block area. When a lot would be too small, fewer and wider lots are made instead of dropping land. Lot shapes, areas and all PPUD results based on `frontage` change.
+- **The PPUD pipeline repeats its plan.** Tool 6 has a `SEED` parameter (default 42). It had none, and a seed given in the studio or a workflow did not reach the generator that draws the buildings, so every run gave another plan.
+
 ## [3.3.3] - 2026-11-13
 
 - Source code and issue tracker links (repository, tracker) now point to the public GitLab repository: https://gitlab.com/geophilo1/parametric_process

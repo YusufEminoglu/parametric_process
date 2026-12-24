@@ -20,7 +20,7 @@ import math
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from .nsga2_engine import _LCG
+from .nsga2_engine import _LCG, _rng as _shared_rng
 from .block_typologies import (
     build_zoning_envelope,
     get_block_typology,
@@ -165,6 +165,7 @@ class PpudPipeline:
     """
 
     def __init__(self, seed: int | None = None):
+        self._seed = seed
         self._rng = _LCG(seed) if seed is not None else _LCG()
 
     # ----- Stage 1: Plot Layout Generation -----
@@ -551,6 +552,10 @@ class PpudPipeline:
         """
         config = config or {}
         start_time = time.time()
+        if self._seed is not None:
+            # create_random_genotype and mutate_genotype draw from the shared
+            # generator of nsga2_engine, so the seed has to reach it as well.
+            _shared_rng.seed(self._seed)
 
         strategy = config.get("strategy", "frontage")
         block_typology_name = config.get("block_typology", "PerimeterBlock")

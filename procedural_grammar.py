@@ -60,7 +60,13 @@ def subdivide_parcel_block(
     target_frontage: float = 18.0,
     min_lot_area: float = 250.0
 ) -> List[List[Dict[str, float]]]:
-    """Subdivides a large urban block ring into procedural sub-lots based on frontage width."""
+    """Subdivides a block into side-by-side lots along its longest edge.
+
+    The longest edge is divided into equal frontages and the block is cut at right
+    angles to that edge, so the lots cover the whole block without overlapping (the
+    split rule of a shape grammar: the parts sum to the parent). When a cut would
+    leave a lot below half of min_lot_area, fewer and wider lots are made.
+    """
     total_area = calculate_polygon_area(ring)
     if total_area < min_lot_area * 2.2 or len(ring) < 3:
         return [ring]
@@ -83,27 +89,52 @@ def subdivide_parcel_block(
 
     p1 = ring[best_edge_idx]
     p2 = ring[(best_edge_idx + 1) % n]
-    cx, cy = calculate_ring_centroid(ring)
+    ux = (p2["x"] - p1["x"]) / max_len
+    uy = (p2["y"] - p1["y"]) / max_len
+    # Distance of every corner along the longest edge, measured from p1
+    along = [(pt["x"] - p1["x"]) * ux + (pt["y"] - p1["y"]) * uy for pt in ring]
 
-    sublots = []
-    dx = (p2["x"] - p1["x"]) / num_splits
-    dy = (p2["y"] - p1["y"]) / num_splits
-
-    for i in range(num_splits):
-        sp1 = {"x": p1["x"] + i * dx, "y": p1["y"] + i * dy}
-        sp2 = {"x": p1["x"] + (i + 1) * dx, "y": p1["y"] + (i + 1) * dy}
-
-        mid_x = (sp1["x"] + sp2["x"]) / 2.0
-        mid_y = (sp1["y"] + sp2["y"]) / 2.0
-
-        cp1 = {"x": sp2["x"] + (cx - mid_x) * 0.8, "y": sp2["y"] + (cy - mid_y) * 0.8}
-        cp2 = {"x": sp1["x"] + (cx - mid_x) * 0.8, "y": sp1["y"] + (cy - mid_y) * 0.8}
-
-        lot_ring = [sp1, sp2, cp1, cp2]
-        if calculate_polygon_area(lot_ring) >= min_lot_area * 0.5:
+    while num_splits > 1:
+        cuts = [max_len * i / num_splits for i in range(1, num_splits)]
+        sublots = []
+        rest, rest_along = [dict(pt) for pt in ring], along
+        for cut in cuts:
+            lot_ring, _ = _clip_ring(rest, rest_along, cut, keep_below=True)
+            rest, rest_along = _clip_ring(rest, rest_along, cut, keep_below=False)
             sublots.append(lot_ring)
+        sublots.append(rest)
+        if min(calculate_polygon_area(lot) for lot in sublots) >= min_lot_area * 0.5:
+            return sublots
+        num_splits -= 1
 
-    return sublots if sublots else [ring]
+    return [ring]
+
+
+def _clip_ring(
+    ring: List[Dict[str, float]],
+    along: List[float],
+    cut: float,
+    keep_below: bool,
+) -> Tuple[List[Dict[str, float]], List[float]]:
+    """Part of a ring on one side of a cut line (Sutherland-Hodgman, one half-plane).
+
+    ``along`` holds the position of each corner across the cut line. Returns the
+    clipped ring and the positions of its corners.
+    """
+    sign = 1.0 if keep_below else -1.0
+    out, out_along = [], []
+    n = len(ring)
+    for i in range(n):
+        a, b = ring[i], ring[(i + 1) % n]
+        da, db = along[i], along[(i + 1) % n]
+        if sign * (cut - da) >= 0:
+            out.append(a)
+            out_along.append(da)
+        if (da - cut) * (db - cut) < 0:
+            t = (cut - da) / (db - da)
+            out.append({"x": a["x"] + t * (b["x"] - a["x"]), "y": a["y"] + t * (b["y"] - a["y"])})
+            out_along.append(cut)
+    return out, out_along
 
 
 def generate_procedural_massing_spec(
