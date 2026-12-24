@@ -7,6 +7,12 @@
 - **Frontage lots cover the whole block.** The Shape Grammar Block Subdivider (tool 4) and the `frontage` strategy joined the edge points to the block centroid, so the lots covered 400 of the 1,000 m² of a 50 x 20 m block and were slanted. The block is now cut at right angles to its longest edge; the lot areas sum to the block area. When a lot would be too small, fewer and wider lots are made instead of dropping land. Lot shapes, areas and all PPUD results based on `frontage` change.
 - **The PPUD pipeline repeats its plan.** Tool 6 has a `SEED` parameter (default 42). It had none, and a seed given in the studio or a workflow did not reach the generator that draws the buildings, so every run gave another plan.
 
+- **No lots are lost on blocks at an angle.** The Shape Grammar Block Subdivider and the PPUD Processing tool dropped a lot when its cut with the block also held a line, which happens on concave blocks. An L-shaped block gave 7,200 of 8,000 m²; all lots are now kept. The parcel footprints of the academic study tool have the same correction.
+- **Organic plots cover the block.** The split drew one side of the cut with the wrong corners and dropped small plots, so the plots covered 14 % of a 120 x 80 m block, and 30 % with overlaps when the ring was closed. The plots now cover 100 % without overlap and there are more of them (47 instead of 5 in that block).
+- **Lot centres.** A closed ring counted its first corner twice, so the first lot of an 80 x 60 m block had its centre at (8, 24) instead of (10, 30). Perimeter, radial and climate feedback use these centres and change slightly for closed rings.
+- **PPUD in the studio.** Every block of a request used the same seed, so equal blocks got equal buildings; each block now has its own. Without a given seed the button gives a new plan each time, and the message shows the seed that repeats it.
+- The help of the PPUD tool states how much of the block each strategy covers: the perimeter courtyard and the corners outside the radial circle are left without a plot by design.
+
 ## [3.3.3] - 2026-11-13
 
 - Source code and issue tracker links (repository, tracker) now point to the public GitLab repository: https://gitlab.com/geophilo1/parametric_process

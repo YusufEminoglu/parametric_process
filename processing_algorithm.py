@@ -28,6 +28,7 @@ from qgis.core import (
 from qgis.PyQt.QtCore import QVariant
 from qgis.PyQt.QtGui import QIcon
 
+from .academic_processing import polygon_parts
 from .nsga2_engine import (
     evaluate_phenotype,
     run_nsga2_optimization,
@@ -67,19 +68,10 @@ def _plot_geometry(ring: list, block: QgsGeometry) -> QgsGeometry:
     if geom.isEmpty():
         return geom
     if not geom.isGeosValid():
-        # keep the polygons only: makeValid returns the shared cut line as well
-        parts = [part for part in geom.makeValid().asGeometryCollection()
-                 if part.type() == QgsWkbTypes.GeometryType.PolygonGeometry]
-        geom = QgsGeometry.unaryUnion(parts) if parts else QgsGeometry()
-        if geom.isEmpty():
-            return geom
-    if block is not None and not block.isEmpty():
-        clipped = geom.intersection(block)
-        if clipped and not clipped.isEmpty():
-            polygons = clipped.convertToType(QgsWkbTypes.GeometryType.PolygonGeometry, True)
-            geom = polygons if polygons and not polygons.isEmpty() else QgsGeometry()
-        else:
-            geom = QgsGeometry()
+        geom = polygon_parts(geom.makeValid())
+    if block is not None and not block.isEmpty() and not geom.isEmpty():
+        # A plot and its block share edges, so the intersection can hold lines too.
+        geom = polygon_parts(geom.intersection(block))
     if not geom.isEmpty():
         geom.convertToMultiType()
     return geom
@@ -1185,6 +1177,13 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
             "<i>radial</i> (pie-slice sectors from the centroid, produces Beaux-Arts "
             "radial compositions), <i>hybrid</i> (perimeter edge + grid interior, "
             "produces mixed fabric with street-facing continuity and interior density). "
+            "<b>Land coverage:</b> frontage and organic plots cover the whole block. Grid cells "
+            "follow the map axes and are cut at the block boundary, so a block at an angle gets "
+            "partial cells. Perimeter leaves the courtyard without a plot: with the default depth "
+            "the plots take about a third of a rectangular block. Radial plots fill the circle that "
+            "fits in the block around a small plaza, about half of a 120 x 80 m block; the corners "
+            "stay open. In hybrid the interior grid also follows the map axes and can overlap the "
+            "perimeter plots of a block at an angle. "
             "Each strategy has independent parameters (target frontage, grid spacing, "
             "depth ratio, randomness, sectors, etc.). Plot count is constrained by the "
             "selected block typology's min/max range.</p>"

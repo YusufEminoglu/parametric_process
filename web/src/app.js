@@ -7028,7 +7028,8 @@ async function runPpudPipeline() {
             showToast(
                 `PPUD: ${summary.plot_count || '?'} plots, ` +
                 `FAR ${summary.site_far || '?'}, ` +
-                `Diversity ${summary.final_typology_diversity || '?'}`,
+                `Diversity ${summary.final_typology_diversity || '?'}, ` +
+                `seed ${data.seed ?? '?'}`,
                 "success"
             );
         } else {

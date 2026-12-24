@@ -26,8 +26,9 @@ from parametric_process.nsga2_engine import (
     run_moead_optimization,
     run_spea2_optimization,
 )
-from parametric_process.ppud_pipeline import run_ppud_pipeline
-from parametric_process.procedural_grammar import calculate_polygon_area, subdivide_parcel_block
+from parametric_process.ppud_pipeline import PpudPipeline, run_ppud_pipeline
+from parametric_process.procedural_grammar import (
+    calculate_polygon_area, subdivide_parcel_block, subdivide_parcel_block_strategy)
 from parametric_process.server import ParametricProcessServer
 
 
@@ -75,6 +76,53 @@ class FrontageSubdivisionTests(unittest.TestCase):
         lots = subdivide_parcel_block(ring)
         self.assertGreaterEqual(min(map(calculate_polygon_area, lots)), 125.0)
         self.assertAlmostEqual(sum(map(calculate_polygon_area, lots)), 1800.0, places=6)
+
+
+def _turned(ring, degrees, x0=500000.0, y0=4250000.0):
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return [{"x": x0 + p["x"] * c - p["y"] * s, "y": y0 + p["x"] * s + p["y"] * c} for p in ring]
+
+
+class OrganicSubdivisionTests(unittest.TestCase):
+    def test_plots_cover_the_block_without_overlap(self):
+        # The plots covered 14 % of this block, and with a closed ring they overlapped
+        blocks = {
+            "rectangle": _ring((0, 0), (120, 0), (120, 80), (0, 80)),
+            "closed rectangle": _ring((0, 0), (120, 0), (120, 80), (0, 80), (0, 0)),
+            "trapezoid": _ring((0, 0), (90, 30), (70, 70), (5, 45)),
+            "l-block": _ring((0, 0), (120, 0), (120, 40), (40, 40), (40, 120), (0, 120)),
+        }
+        for name, block in blocks.items():
+            for angle in range(0, 180, 15):
+                ring = _turned(block, angle)
+                plots = subdivide_parcel_block_strategy(ring, "organic")
+                self.assertGreater(len(plots), 3, name)
+                area = calculate_polygon_area(_turned(block, angle, 0, 0))
+                self.assertAlmostEqual(sum(map(calculate_polygon_area, plots)) / area, 1.0, places=4, msg=f"{name} {angle}")
+                self.assertGreater(min(map(calculate_polygon_area, plots)), 180 * 0.35 - 0.1, name)
+
+    def test_no_point_lies_in_two_plots(self):
+        block = _ring((0, 0), (120, 0), (120, 80), (0, 80), (0, 0))
+        plots = subdivide_parcel_block_strategy(block, "organic")
+
+        def inside(ring, x, y):
+            hit = False
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                if (a["y"] > y) != (b["y"] > y) and x < a["x"] + (y - a["y"]) * (b["x"] - a["x"]) / (b["y"] - a["y"]):
+                    hit = not hit
+            return hit
+
+        counts = {sum(inside(p, i * 2 + 1.013, j * 2 + 1.017) for p in plots) for i in range(60) for j in range(40)}
+        self.assertEqual(counts, {1})
+
+
+class LotCentreTests(unittest.TestCase):
+    def test_a_closed_ring_does_not_count_its_first_corner_twice(self):
+        # 80 x 60 m in lots of 20 x 60 m: the first centre is (10, 30), it was (8, 24)
+        closed = _ring((0, 0), (80, 0), (80, 60), (0, 60), (0, 0))
+        plots = PpudPipeline(seed=1).stage1_plot_layout(closed, strategy="frontage")
+        centres = [(p["centroid_x"], p["centroid_y"]) for p in plots]
+        self.assertEqual(centres, [(10.0, 30.0), (30.0, 30.0), (50.0, 30.0), (70.0, 30.0)])
 
 
 class PpudSeedTests(unittest.TestCase):
@@ -214,6 +262,27 @@ class ServerOriginTests(unittest.TestCase):
 
     def tearDown(self):
         self.server.stop()
+
+    def _ppud(self, **extra):
+        block = [[0, 0], [80, 0], [80, 60], [0, 60], [0, 0]]
+        feature = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [block]}}
+        body = json.dumps({"features": [feature, feature], "strategy": "grid", **extra}).encode()
+        request = urllib.request.Request(self.base + "/api/ppud/run", data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            answer = json.loads(response.read())
+        self.assertEqual(answer["status"], "ok", answer.get("message"))
+        return answer, [[p["genotype"] for p in r["stage2_configured"]] for r in answer["results"]]
+
+    def test_ppud_equal_blocks_get_their_own_plan(self):
+        _, (first, second) = self._ppud(seed=42)
+        self.assertNotEqual(first, second)
+
+    def test_ppud_seed_repeats_and_no_seed_renews(self):
+        self.assertEqual(self._ppud(seed=42)[1], self._ppud(seed=42)[1])
+        answer, plans = self._ppud()
+        self.assertNotEqual(plans, self._ppud()[1])
+        self.assertEqual(plans, self._ppud(seed=answer["seed"])[1])
 
     def _status(self, path, method="GET", headers=None, body=None):
         request = urllib.request.Request(self.base + path, data=body, headers=headers or {},

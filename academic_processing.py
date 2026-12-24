@@ -34,6 +34,22 @@ def _scaled_rectangle(bounds: QgsRectangle, ratio: float) -> QgsGeometry:
     ))
 
 
+def polygon_parts(geometry: QgsGeometry) -> QgsGeometry:
+    """The polygons of a geometry as one geometry; lines and points are left out.
+
+    An intersection of two polygons that also share an edge is a geometry
+    collection, which convertToType() turns into nothing and a polygon layer
+    does not accept.
+    """
+    if geometry is None or geometry.isEmpty():
+        return QgsGeometry()
+    if geometry.type() == QgsWkbTypes.GeometryType.PolygonGeometry:
+        return geometry
+    parts = [part for part in geometry.asGeometryCollection()
+             if part.type() == QgsWkbTypes.GeometryType.PolygonGeometry]
+    return QgsGeometry.unaryUnion(parts) if parts else QgsGeometry()
+
+
 def parcel_conforming_footprints(parcel: QgsGeometry, target_area: float, typology: str,
                                  rotation_deg: float, setback_m: float) -> list[QgsGeometry]:
     """Generate valid planning massing constrained to the parcel setback envelope."""
@@ -76,9 +92,9 @@ def parcel_conforming_footprints(parcel: QgsGeometry, target_area: float, typolo
         right = QgsGeometry.fromRect(QgsRectangle(
             box.center().x() + gap / 2.0, box.yMinimum(), box.xMaximum(), box.yMaximum()
         )).intersection(buildable)
-        return [geometry for geometry in (left, right) if not geometry.isEmpty() and geometry.area() > 1.0]
+        return [geometry for geometry in map(polygon_parts, (left, right)) if not geometry.isEmpty() and geometry.area() > 1.0]
 
-    candidate = candidate.makeValid().intersection(buildable)
+    candidate = polygon_parts(polygon_parts(candidate.makeValid()).intersection(buildable))
     if candidate.isEmpty() or candidate.area() <= 1.0:
         return []
     return [candidate]

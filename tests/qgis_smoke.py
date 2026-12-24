@@ -152,6 +152,39 @@ try:
     expected = sum(f.geometry().area() for f in comb.getFeatures())
     assert abs(covered - expected) < 1e-6, f"lots cover {covered:.1f} of {expected:.1f} m2"
 
+    # Blocks at every angle: a lot that touches its block along a line must not vanish.
+    import math
+    l_block = [(0, 0), (120, 0), (120, 40), (40, 40), (40, 120), (0, 120), (0, 0)]
+    u_block = [(0, 0), (120, 0), (120, 90), (80, 90), (80, 30), (40, 30), (40, 90), (0, 90), (0, 0)]
+    turned = []
+    for k in range(25):
+        c, s = math.cos(math.radians(7.5 * k)), math.sin(math.radians(7.5 * k))
+        turned += [([(500000 + x * c - y * s, 4250000 + x * s + y * c) for x, y in ring], {}) for ring in (l_block, u_block)]
+    reported = [(500000, 4250000), (500112.03, 4250043.004), (500097.695, 4250080.347), (500023.008, 4250051.678),
+                (499994.339, 4250126.364), (499956.996, 4250112.03), (500000, 4250000)]
+    turned.append((reported, {}))
+    angles = polygon_layer("angles", turned)
+    ctx, res = run_alg("procedural_shape_grammar", {"INPUT": angles, "FRONTAGE": 18.0, "OUTPUT": "memory:"})
+    lots, short = [f.geometry().area() for f in ctx.getMapLayer(res["OUTPUT"]).getFeatures()], []
+    ids = [f["sublot_id"] for f in ctx.getMapLayer(res["OUTPUT"]).getFeatures()]
+    sums = []
+    for number, area in zip(ids, lots):
+        if number == 1:
+            sums.append(0.0)
+        sums[-1] += area
+    for covered, feature in zip(sums, angles.getFeatures()):
+        if abs(covered - feature.geometry().area()) > 0.1:
+            short.append(f"{covered:.0f} of {feature.geometry().area():.0f}")
+    assert len(sums) == len(turned) and not short, f"{len(short)} of {len(turned)} blocks lose land: {short[:5]}"
+
+    # The same in the parcel footprints: a rectangle that also touches the parcel along a line.
+    from parametric_process.academic_processing import parcel_conforming_footprints
+    from qgis.core import QgsWkbTypes
+    parcel = QgsGeometry.fromPolygonXY([[QgsPointXY(x, y) for x, y in
+                                        ((0, 0), (50, 0), (50, 80), (100, 80), (100, 100), (0, 100), (0, 0))]])
+    prints = parcel_conforming_footprints(parcel, 3600.0, "Slab", 0.0, 0.0)
+    assert prints and all(g.type() == QgsWkbTypes.GeometryType.PolygonGeometry for g in prints), [g.asWkt(0) for g in prints]
+
     # The PPUD pipeline has a seed: the same seed gives the same plan, two equal blocks differ.
     pair = polygon_layer("pair", [(box(0, 0, 80, 60), {}), (box(200, 0, 80, 60), {})])
 

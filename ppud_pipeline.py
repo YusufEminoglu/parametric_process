@@ -41,6 +41,7 @@ from .procedural_grammar import (
     calculate_polygon_area,
     calculate_ring_centroid,
     generate_procedural_massing_spec,
+    open_ring,
     subdivide_parcel_block_strategy,
 )
 
@@ -56,6 +57,7 @@ def _make_plot(
     parent_block_id: str = "",
 ) -> Dict[str, Any]:
     """Create a Plot data dict from a subdivision result ring."""
+    ring = open_ring(ring)
     area = calculate_polygon_area(ring)
     cx, cy = calculate_ring_centroid(ring)
     return {

@@ -11,8 +11,17 @@ import math
 from typing import Any, Dict, List, Tuple
 
 
+def open_ring(ring: List[Dict[str, float]]) -> List[Dict[str, float]]:
+    """The ring without a closing point: GIS layers repeat the first corner at the end."""
+    end = len(ring)
+    while end > 1 and ring[end - 1]["x"] == ring[0]["x"] and ring[end - 1]["y"] == ring[0]["y"]:
+        end -= 1
+    return ring[:end]
+
+
 def calculate_ring_centroid(ring: List[Dict[str, float]]) -> Tuple[float, float]:
-    """Calculates geometric centroid of 2D polygon ring."""
+    """Mean of the corners of a ring; a closing point does not count twice."""
+    ring = open_ring(ring)
     if not ring:
         return 0.0, 0.0
     cx = sum(pt["x"] for pt in ring) / len(ring)
@@ -245,6 +254,7 @@ def subdivide_perimeter(
 
     Each edge of the ring produces depth_ratio-depth plots facing outward,
     while the interior is left as a shared courtyard (not returned as a plot).
+    With the default depth_ratio the plots take about a third of a rectangular block.
     """
     total_area = calculate_polygon_area(ring)
     if total_area < min_lot_area * 3.0 or len(ring) < 4:
@@ -302,6 +312,7 @@ def subdivide_organic(
     with randomized split positions and varying frontage widths.
 
     Produces a medieval-style fabric with varied plot sizes and non-uniform boundaries.
+    The plots cover the whole block without overlapping.
     Uses a simplified recursive bisection that splits along varying axes.
     """
     total_area = calculate_polygon_area(ring)
@@ -359,33 +370,15 @@ def subdivide_organic(
             "y": p_c["y"] + opp_t * (p_d["y"] - p_c["y"]),
         }
 
-        # Build two child polygons split by the line (split_pt → opp_pt)
-        left_ring = []
-        right_ring = []
-        crossed = False
-        split_start_i = best_i
-        split_end_i = opposite_i
+        # Cut along the line split_pt -> opp_pt. Both sides come from the same
+        # cut, so they never overlap and their areas sum to the parent's.
+        dx, dy = opp_pt["x"] - split_pt["x"], opp_pt["y"] - split_pt["y"]
+        side = [(pt["x"] - split_pt["x"]) * dy - (pt["y"] - split_pt["y"]) * dx for pt in poly_ring]
+        left_ring, _ = _clip_ring(poly_ring, side, 0.0, keep_below=True)
+        right_ring, _ = _clip_ring(poly_ring, side, 0.0, keep_below=False)
 
-        for i in range(n):
-            pt = poly_ring[i]
-            if i == split_start_i:
-                left_ring.append(pt)
-                left_ring.append(split_pt)
-                right_ring.append(split_pt)
-                crossed = True
-            elif i == split_end_i:
-                left_ring.append(opp_pt)
-                right_ring.append(opp_pt)
-                right_ring.append(pt)
-                left_ring.append(pt)
-                crossed = False
-            else:
-                if crossed:
-                    right_ring.append(pt)
-                else:
-                    left_ring.append(pt)
-
-        if len(left_ring) < 3 or len(right_ring) < 3:
+        # A split that leaves a sliver is not made: its land stays in the plot.
+        if min(calculate_polygon_area(left_ring), calculate_polygon_area(right_ring)) < min_area * 0.35:
             return [poly_ring]
 
         results = []
@@ -393,9 +386,7 @@ def subdivide_organic(
         results.extend(_recursive_split(right_ring, depth + 1))
         return results
 
-    sublots = _recursive_split(ring)
-    valid = [s for s in sublots if calculate_polygon_area(s) >= min_area * 0.35]
-    return valid if valid else [ring]
+    return _recursive_split(ring)
 
 
 def subdivide_radial(
@@ -408,7 +399,8 @@ def subdivide_radial(
 
     Creates a small central plaza/courtyard (inner radius) with radiating plots.
     The outer radius is computed as the minimum distance from centroid to ring edges
-    so that all plots stay within the block.
+    so that all plots stay within the block. The plaza and the land outside that
+    circle (the corners of the block) are not returned as plots.
     """
     total_area = calculate_polygon_area(ring)
     if total_area < min_lot_area * 3.0 or len(ring) < 3:
@@ -528,6 +520,7 @@ def subdivide_parcel_block_strategy(
         List of sub-lot polygon rings.
     """
     strategy_fn = SUBDIVISION_STRATEGIES.get(strategy, subdivide_parcel_block)
+    ring = open_ring(ring)
 
     # Filter params to only those accepted by the strategy function
     import inspect

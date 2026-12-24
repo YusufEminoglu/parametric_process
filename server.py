@@ -9,6 +9,7 @@ import html
 import json
 import math
 import os
+import secrets
 import socket
 import tempfile
 import time
@@ -717,7 +718,12 @@ class SyncHTTPRequestHandler(BaseHTTPRequestHandler):
                 features_data = data.get("features", [])
                 results = []
 
-                for feat in features_data:
+                # A given seed repeats the plan; without one every request gives a new
+                # plan, and the answer names the seed that repeats it.
+                seed = data.get("seed")
+                seed = secrets.randbelow(2_000_000_000) if seed is None else int(seed)
+
+                for index, feat in enumerate(features_data):
                     geom = feat.get("geometry", {})
                     coords = geom.get("coordinates", [])
                     if geom.get("type") == "Polygon" and coords:
@@ -737,7 +743,8 @@ class SyncHTTPRequestHandler(BaseHTTPRequestHandler):
                         incremental_steps=int(data.get("incremental_steps", 5)),
                         climate_feedback=bool(data.get("climate_feedback", True)),
                         sim_params=data.get("sim_params"),
-                        seed=int(data.get("seed", 42)),
+                        # one generator per block, as in the Processing tool
+                        seed=seed + index,
                     )
 
                     # Also generate form-based code
@@ -753,7 +760,7 @@ class SyncHTTPRequestHandler(BaseHTTPRequestHandler):
                     result["form_based_code"] = fbc
                     results.append(result)
 
-                response_data = {"status": "ok", "results": results}
+                response_data = {"status": "ok", "seed": seed, "results": results}
             except Exception as e:
                 response_data = {"status": "error", "message": str(e)}
 
