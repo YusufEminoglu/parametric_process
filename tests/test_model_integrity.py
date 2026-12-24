@@ -247,6 +247,31 @@ class IrregularBlockTests(unittest.TestCase):
                             if strategy == "perimeter":
                                 self.assertAlmostEqual(cover, sharp.setdefault(strategy, cover), delta=0.06)
 
+    def test_points_on_straight_sides_and_direction_keep_the_plan(self):
+        block = _ring((0, 0), (120, 0), (120, 80), (0, 80))
+        for step in (10, 5):
+            dense = []
+            for a, b in zip(block, block[1:] + block[:1]):
+                n = round(math.hypot(b["x"] - a["x"], b["y"] - a["y"]) / step)
+                dense += [{axis: a[axis] + (b[axis] - a[axis]) * k / n for axis in "xy"} for k in range(n)]
+            for ring in (dense, dense[::-1]):
+                for strategy, count in (("perimeter", 20), ("hybrid", 32), ("frontage", 6), ("grid", 12)):
+                    plots = subdivide_parcel_block_strategy(_turned(ring, 21), strategy)
+                    self.assertEqual(len(plots), count, (strategy, step))
+                    if strategy == "perimeter":
+                        self.assertAlmostEqual(sum(map(calculate_polygon_area, plots)) / 9600, 0.333, places=3)
+
+    def test_perimeter_cover_changes_gradually_with_a_dent(self):
+        # a dent of 1 m gave 48 % instead of 33 %
+        covers = []
+        for dent in range(0, 21):
+            ring = _ring((0, 0), (60, dent), (120, 0), (120, 80), (0, 80))
+            both = [sum(map(calculate_polygon_area, subdivide_parcel_block_strategy(r, "perimeter")))
+                    / calculate_polygon_area(ring) for r in (ring, ring[::-1])]
+            self.assertAlmostEqual(*both, places=6)
+            covers.append(both[0])
+        self.assertLess(max(abs(a - b) for a, b in zip(covers, covers[1:])), 0.04, covers)
+
     def test_repeated_corner_keeps_the_plan(self):
         clean = _ring((0, 0), (120, 0), (120, 80), (0, 80))
         double = _ring((0, 0), (120, 0), (120, 80), (120, 80), (0, 80))
@@ -264,6 +289,19 @@ class IrregularBlockTests(unittest.TestCase):
         plots = PpudPipeline(seed=1).stage1_plot_layout(U_BLOCK, strategy="frontage", strategy_params={"target_frontage": 200.0})
         self.assertEqual(len(plots), 1)
         self.assertTrue(_inside(U_BLOCK, plots[0]["centroid_x"], plots[0]["centroid_y"]), plots[0])
+
+    def test_plot_centres_of_split_plots_lie_inside(self):
+        # A cut through the arms of a block gives plots of two parts joined by a line;
+        # their centre could lie on that line or on the edge of the plot.
+        rng = random.Random(5)
+        for _ in range(8):
+            for name, block in self._random_blocks(rng):
+                for strategy in ("frontage", "organic"):
+                    pipeline = PpudPipeline(seed=1)
+                    for plot in pipeline.stage1_plot_layout(block, strategy):
+                        x, y = plot["centroid_x"], plot["centroid_y"]
+                        around = [_inside(plot["ring"], x + dx, y + dy) for dx in (-0.04, 0.04) for dy in (-0.04, 0.04)]
+                        self.assertTrue(all(around), (name, strategy, x, y))
 
     def test_pipeline_reports_the_plots_over_the_limit(self):
         # 32 hybrid plots on 9,600 m2; PerimeterBlock keeps the 12 largest
@@ -452,7 +490,8 @@ class ServerOriginTests(unittest.TestCase):
             return exc.code
 
     def test_cross_site_simple_post_is_refused(self):
-        body = json.dumps({"updates": [{"id": 1}]}).encode()
+        # No body: the headers decide, and a body the server never reads can reset the connection
+        body = b""
         self.assertEqual(self._status("/sync", "POST", {"Content-Type": "text/plain"}, body), 415)
         self.assertEqual(self._status("/sync", "POST", {
             "Content-Type": "application/json", "Origin": "https://example.com"}, body), 403)

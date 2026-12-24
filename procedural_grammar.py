@@ -20,7 +20,10 @@ def open_ring(ring: List[Dict[str, float]]) -> List[Dict[str, float]]:
 
 
 def clean_ring(ring: List[Dict[str, float]]) -> List[Dict[str, float]]:
-    """The ring without repeated corners (within 1 cm, less on tiny rings) and without a closing point."""
+    """The ring without a closing point, repeated corners and points on a straight side.
+
+    Within 1 cm, less on tiny rings.
+    """
     if len(ring) < 3:
         return open_ring(ring)
     xs, ys = [p["x"] for p in ring], [p["y"] for p in ring]
@@ -31,7 +34,9 @@ def clean_ring(ring: List[Dict[str, float]]) -> List[Dict[str, float]]:
             out.append(p)
     while len(out) > 1 and math.hypot(out[0]["x"] - out[-1]["x"], out[0]["y"] - out[-1]["y"]) <= near:
         out.pop()
-    return out if len(out) >= 3 else open_ring(ring)
+    if len(out) < 3:
+        return open_ring(ring)
+    return [p for p, _ in _drop_straight([(p, [p]) for p in out], near)]
 
 
 def calculate_ring_centroid(ring: List[Dict[str, float]]) -> Tuple[float, float]:
@@ -337,9 +342,17 @@ def _perimeter_layout(
     corners do not change it; the plots themselves end at the real boundary. None if
     no layout keeps the plots inside the block and apart from each other.
     """
-    for share in (0.75, 0.4, 0.0):
-        corners = _main_corners(ring, distance * share) if share else ring
-        inset = _perimeter_inset(corners, distance)
+    # How far the ring reaches into its convex hull, from a tenth of the depth to all of it
+    hull = _convex_hull(ring)
+    hollow = max(min(_distance_to_segment(p, a, b) for a, b in zip(hull, hull[1:] + hull[:1])) for p in ring)
+    weight = max(0.0, min(1.0, (hollow / distance - 0.1) / 0.9))
+    hull = _main_corners(hull, 0.75 * distance, 0.1 * distance)
+    convex_share = 1.0 - calculate_polygon_area(offset_ring_inward(hull, distance)) / calculate_polygon_area(hull)
+
+    # Allowed simplification, as shares of the depth: for corners and for steps in a side
+    for corner, step in ((0.75, 0.1), (0.75, 0.75), (0.4, 0.1), (0.15, 0.1), (0.0, 0.0)):
+        corners = _main_corners(ring, distance * corner, distance * step) if corner else ring
+        inset = _perimeter_inset(corners, distance, weight, convex_share)
         plots = _perimeter_plots(ring, corners, inset) if inset is not None else None
         if plots is not None:
             break
@@ -375,17 +388,49 @@ def _distance_to_segment(p: Dict[str, float], a: Dict[str, float], b: Dict[str, 
     return math.hypot(p["x"] - a["x"] - t * dx, p["y"] - a["y"] - t * dy)
 
 
-def _main_corners(ring: List[Dict[str, float]], tolerance: float) -> List[Dict[str, float]]:
+def _drop_straight(nodes: list, tolerance: float) -> list:
+    """Drops corners on a straight line, the straightest first, whatever the ring direction.
+
+    ``nodes`` holds (corner, points it stands for). A corner is dropped when the ring
+    hardly turns there (under 10 degrees) and it and all the points it stands for stay
+    within tolerance of the new edge.
+    """
+    nodes = list(nodes)
+
+    def cost(i):
+        a, p, c = nodes[i - 1][0], nodes[i][0], nodes[(i + 1) % len(nodes)][0]
+        ahead = (p["x"] - a["x"]) * (c["x"] - p["x"]) + (p["y"] - a["y"]) * (c["y"] - p["y"])
+        if abs(_cross(a, p, c)) > 0.176 * ahead:
+            return math.inf
+        points = nodes[i - 1][1] + nodes[i][1]
+        return max(_distance_to_segment(q, a, c) for q in points)
+
+    costs = [cost(i) for i in range(len(nodes))]
+    while len(nodes) > 3:
+        i = min(range(len(nodes)), key=costs.__getitem__)
+        if costs[i] > tolerance:
+            break
+        # the edge before a corner carries the points dropped from it
+        nodes[i - 1] = (nodes[i - 1][0], nodes[i - 1][1] + nodes[i][1])
+        del nodes[i], costs[i]
+        for j in (i - 2, i - 1, i):
+            costs[j % len(nodes)] = cost(j % len(nodes))
+    return nodes
+
+
+def _main_corners(
+    ring: List[Dict[str, float]], tolerance: float, step_tolerance: float
+) -> List[Dict[str, float]]:
     """The ring without corner detail: roundings and chamfers become sharp corners again.
 
     An edge shorter than the plot depth (4/3 of the tolerance) is replaced by the point
-    where its neighbours meet, or by its middle when it is a small step; corners on a
-    nearly straight line are dropped. No replaced corner is farther than tolerance from
+    where its neighbours meet, or by its middle when it is a step (step_tolerance); corners on a
+    nearly straight line are dropped first, and again at the end. No replaced corner is farther than tolerance from
     the result.
     """
     turn = 1.0 if _signed_area(ring) > 0 else -1.0
     limit = 1.6 * tolerance
-    nodes = [(p, [p]) for p in ring]  # a corner and the block corners it stands for
+    nodes = _drop_straight([(p, [p]) for p in ring], 0.1 * tolerance)
 
     def fits(before, x, after, points, allowed):
         return all(min(_distance_to_segment(p, before, x), _distance_to_segment(p, x, after)) <= allowed for p in points)
@@ -397,7 +442,9 @@ def _main_corners(ring: List[Dict[str, float]], tolerance: float) -> List[Dict[s
         turn_a, turn_b = turn * _cross(before, a, b), turn * _cross(a, b, after)
         if turn_a * turn_b <= 0:
             x = _between(a, b, 0.5)
+            allowed = step_tolerance
         else:
+            allowed = tolerance
             ux, uy, vx, vy = a["x"] - before["x"], a["y"] - before["y"], after["x"] - b["x"], after["y"] - b["y"]
             det = ux * vy - uy * vx
             if abs(det) < 1e-9:
@@ -409,7 +456,7 @@ def _main_corners(ring: List[Dict[str, float]], tolerance: float) -> List[Dict[s
             x = {"x": a["x"] + t * ux, "y": a["y"] + t * uy}
             if _distance_to_segment(x, a, b) > tolerance:
                 return None
-        return (x, points) if fits(before, x, after, points, tolerance) else None
+        return (x, points) if fits(before, x, after, points, allowed) else None
 
     kept = set()  # short edges that cannot be replaced
     while len(nodes) > 4:
@@ -430,16 +477,7 @@ def _main_corners(ring: List[Dict[str, float]], tolerance: float) -> List[Dict[s
         nodes[i] = new
         del nodes[(i + 1) % len(nodes)]
 
-    i = 0
-    while len(nodes) > 4 and i < len(nodes):  # corners on a nearly straight line
-        before, after = nodes[i - 1], nodes[(i + 1) % len(nodes)]
-        points = before[1] + nodes[i][1]
-        if all(_distance_to_segment(p, before[0], after[0]) <= 0.1 * tolerance for p in points[1:]):
-            nodes[i - 1] = (before[0], points)
-            del nodes[i]
-        else:
-            i += 1
-    return [p for p, _ in nodes]
+    return [p for p, _ in _drop_straight(nodes, 0.1 * tolerance)]
 
 
 def _perimeter_plots(
@@ -529,34 +567,63 @@ def _is_inside(p: Dict[str, float], ring: List[Dict[str, float]]) -> bool:
 
 
 def point_inside_ring(ring: List[Dict[str, float]]) -> Tuple[float, float]:
-    """The mean of the corners, or a point inside the ring where that falls outside.
+    """The mean of the corners, or a point well inside the ring where that is not inside.
 
-    That point is the middle of the longest stretch of the ring's interior on the
-    horizontal or vertical line through the mean of the corners.
+    The point is then the middle of a stretch of the interior on a horizontal or
+    vertical line; of all such middles the one farthest from the boundary is taken. A
+    ring of two parts joined by a line gets a point in one of the parts.
     """
+    edges = list(zip(ring, ring[1:] + ring[:1]))
+
+    def clearance(x, y):
+        return min(_distance_to_segment({"x": x, "y": y}, a, b) for a, b in edges)
+
     cx, cy = calculate_ring_centroid(ring)
-    if len(ring) < 3 or _is_inside({"x": cx, "y": cy}, ring):
+    # 0.2 m: the centre is written with one decimal and must stay inside
+    if len(ring) < 3 or (_is_inside({"x": cx, "y": cy}, ring) and clearance(cx, cy) >= 0.2):
         return cx, cy
-    best = (0.0, cx, cy)
-    for along, across, level in (("x", "y", cy), ("y", "x", cx)):
-        meets = sorted(a[along] + (level - a[across]) * (b[along] - a[along]) / (b[across] - a[across])
-                       for a, b in zip(ring, ring[1:] + ring[:1]) if (a[across] > level) != (b[across] > level))
-        for start, end in zip(meets[::2], meets[1::2]):
-            middle = (start + end) / 2.0
-            best = max(best, (end - start, middle, cy) if along == "x" else (end - start, cx, middle))
+    best = (-1.0, cx, cy)
+    for along, across in (("x", "y"), ("y", "x")):
+        levels = sorted({p[across] for p in ring})
+        for low, high in zip(levels, levels[1:]):
+            level = (low + high) / 2.0
+            meets = sorted(a[along] + (level - a[across]) * (b[along] - a[along]) / (b[across] - a[across])
+                           for a, b in edges if (a[across] > level) != (b[across] > level))
+            for start, end in zip(meets[::2], meets[1::2]):
+                middle = (start + end) / 2.0
+                x, y = (middle, level) if along == "x" else (level, middle)
+                best = max(best, (clearance(x, y), x, y))
     return best[1], best[2]
 
 
-def _perimeter_inset(ring: List[Dict[str, float]], distance: float) -> List[Dict[str, float]] | None:
+def _convex_hull(ring: List[Dict[str, float]]) -> List[Dict[str, float]]:
+    points = sorted((p["x"], p["y"]) for p in ring)
+    hull = []
+    for run in (points, points[::-1]):
+        part = []
+        for p in run:
+            while len(part) > 1 and ((part[-1][0] - part[-2][0]) * (p[1] - part[-2][1])
+                                     - (part[-1][1] - part[-2][1]) * (p[0] - part[-2][0])) <= 0:
+                part.pop()
+            part.append(p)
+        hull += part[:-1]
+    return [{"x": x, "y": y} for x, y in hull]
+
+
+def _perimeter_inset(
+    ring: List[Dict[str, float]], distance: float, weight: float, convex_share: float
+) -> List[Dict[str, float]] | None:
     """Inner boundary of the perimeter plots, one corner per block corner.
 
-    On a convex block the corners move towards the block centre. On a concave block (an
-    L or U shape) that can leave the block, so the edges are moved inwards in parallel
-    instead, by at most three quarters of the depth at which the plots would meet. None
-    if the edges cannot be moved at all.
+    On a convex block (weight 0) the corners move towards the block centre. On a concave
+    block (an L or U shape, weight 1) that can leave the block, so the edges are moved
+    inwards in parallel by the plot depth. In between, the parallel depth grows from the
+    one that gives the plots convex_share of the land, as on the convex block, to the
+    full depth, so a slight dent does not change the plan abruptly. At most three
+    quarters of the depth at which the plots would meet is used. None if the edges cannot
+    be moved at all.
     """
-    turn = 1.0 if _signed_area(ring) > 0 else -1.0
-    if all(turn * _cross(ring[i - 1], p, ring[(i + 1) % len(ring)]) >= 0 for i, p in enumerate(ring)):
+    if weight == 0.0:
         inset = offset_ring_inward(ring, distance)
         if _inset_is_sound(ring, inset):
             return inset
@@ -565,14 +632,24 @@ def _perimeter_inset(ring: List[Dict[str, float]], distance: float) -> List[Dict
         inset = _parallel_inset(ring, by)
         return inset if inset is not None and _inset_is_sound(ring, inset) else None
 
-    low, high = 0.0, distance / 0.75
-    if moved(high) is None:
+    def bisect(high, holds):
+        """The largest depth up to high for which holds() is true."""
+        if holds(high):
+            return high
+        low = 0.0
         for _ in range(20):
             middle = (low + high) / 2.0
-            low, high = (middle, high) if moved(middle) is not None else (low, middle)
-    else:
-        low = high
-    return moved(0.75 * low) if low > 1e-3 * distance else None
+            low, high = (middle, high) if holds(middle) else (low, middle)
+        return low
+
+    limit = 0.75 * bisect(distance / 0.75, lambda by: moved(by) is not None)
+    if limit <= 1e-3 * distance:
+        return None
+    if weight < 1.0:
+        area = calculate_polygon_area(ring)
+        same = bisect(limit, lambda by: 1.0 - calculate_polygon_area(moved(by) or []) / area <= convex_share)
+        limit = min(limit, same + (distance - same) * weight)
+    return moved(limit)
 
 
 def _cross(a: Dict[str, float], b: Dict[str, float], c: Dict[str, float]) -> float:
