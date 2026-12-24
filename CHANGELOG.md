@@ -1,6 +1,6 @@
 # Changelog - Parametric Process
 
-## [Unreleased]
+## [3.4.0] - 2026-12-24
 
 ### Fixed
 
