@@ -39,9 +39,9 @@ from .nsga2_engine import (
 )
 from .procedural_grammar import (
     calculate_polygon_area,
-    calculate_ring_centroid,
     generate_procedural_massing_spec,
     open_ring,
+    point_inside_ring,
     subdivide_parcel_block_strategy,
 )
 
@@ -59,7 +59,7 @@ def _make_plot(
     """Create a Plot data dict from a subdivision result ring."""
     ring = open_ring(ring)
     area = calculate_polygon_area(ring)
-    cx, cy = calculate_ring_centroid(ring)
+    cx, cy = point_inside_ring(ring)
     return {
         "plot_id": plot_id,
         "parent_block": parent_block_id,
@@ -169,6 +169,7 @@ class PpudPipeline:
     def __init__(self, seed: int | None = None):
         self._seed = seed
         self._rng = _LCG(seed) if seed is not None else _LCG()
+        self.dropped_plot_count, self.dropped_plot_area = 0, 0.0
 
     # ----- Stage 1: Plot Layout Generation -----
 
@@ -192,6 +193,7 @@ class PpudPipeline:
         Returns:
             List of Plot dicts with ring, area, centroid, and frontage_width.
         """
+        self.dropped_plot_count, self.dropped_plot_area = 0, 0.0
         block_area = calculate_polygon_area(block_ring)
         if block_area < 100.0:
             return [_make_plot(1, block_ring, parent_block_id)]
@@ -215,18 +217,23 @@ class PpudPipeline:
             fb_defaults["target_frontage"] = max(8.0, math.sqrt(block_area) / min_plots)
             sub_rings = subdivide_parcel_block_strategy(block_ring, "frontage", **fb_defaults)
 
-        # Trim to max if needed
+        # Trim to max if needed. The land of the dropped plots stays without a plot.
         if len(sub_rings) > max_plots:
             # Keep largest plots by area
             sized = [(calculate_polygon_area(r), r) for r in sub_rings]
             sized.sort(key=lambda x: x[0], reverse=True)
             sub_rings = [r for _, r in sized[:max_plots]]
+            self.dropped_plot_count = len(sized) - max_plots
+            self.dropped_plot_area = sum(area for area, _ in sized[max_plots:])
 
         plots = []
         for idx, ring in enumerate(sub_rings, start=1):
             plot = _make_plot(idx, ring, parent_block_id)
             if plot["area_m2"] >= 50.0:  # Minimum viable plot area
                 plots.append(plot)
+            else:
+                self.dropped_plot_count += 1
+                self.dropped_plot_area += plot["area_m2"]
 
         return plots if plots else [_make_plot(1, block_ring, parent_block_id)]
 
@@ -625,6 +632,9 @@ class PpudPipeline:
             "stage3_fabric": stage3_result,
             "summary": {
                 "plot_count": plot_count,
+                "dropped_plot_count": self.dropped_plot_count,
+                "dropped_area_m2": round(self.dropped_plot_area, 1),
+                "dropped_area_share": round(self.dropped_plot_area / max(1.0, calculate_polygon_area(block_ring)), 3),
                 "total_area_m2": round(total_area, 1),
                 "total_gfa_m2": round(total_gfa, 1),
                 "site_far": site_far,

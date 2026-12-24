@@ -209,6 +209,29 @@ try:
                  if abs(f["area_m2"] - f.geometry().area()) > 0.2]
         assert plots and not wrong, f"strategy {strategy}: {len(wrong)} of {len(plots)} plots, written and drawn area {wrong[:5]}"
 
+    # Radial on a U block: the centre lies in the gap and the whole block was written eight times.
+    u_gap = [(0, 0), (120, 0), (120, 90), (80, 90), (80, 35), (40, 35), (40, 90), (0, 90), (0, 0)]
+    gap = polygon_layer("gap", [([(500000 + x, 4250000 + y) for x, y in u_gap], {})])
+    for typology in range(5):
+        ctx, res = run_alg("ppud_pipeline", {
+            "INPUT": gap, "STRATEGY": 4, "BLOCK_TYPOLOGY": typology, "INCREMENTAL_STEPS": 1, "CLIMATE_FEEDBACK": 1,
+            "OUTPUT_PLOTS": "memory:", "OUTPUT_FBC": "memory:"})
+        drawn = [round(f.geometry().area()) for f in ctx.getMapLayer(res["OUTPUT_PLOTS"]).getFeatures()]
+        assert len(drawn) > 1 and sum(drawn) <= 8601, f"typology {typology}: {len(drawn)} plots, {sum(drawn)} of 8600 m2"
+
+    # A plot inside a hole of the block is left out; the block is not written in its place.
+    ring_block = QgsVectorLayer("Polygon?crs=EPSG:32635", "ring_block", "memory")
+    holed = QgsFeature(ring_block.fields())
+    holed.setGeometry(QgsGeometry.fromPolygonXY([
+        [QgsPointXY(500000 + x, 4250000 + y) for x, y in ((0, 0), (120, 0), (120, 120), (0, 120), (0, 0))],
+        [QgsPointXY(500000 + x, 4250000 + y) for x, y in ((19, 29), (61, 29), (61, 61), (19, 61), (19, 29))]]))
+    ring_block.dataProvider().addFeatures([holed])
+    ctx, res = run_alg("ppud_pipeline", {
+        "INPUT": ring_block, "STRATEGY": 1, "INCREMENTAL_STEPS": 1, "CLIMATE_FEEDBACK": 1,
+        "OUTPUT_PLOTS": "memory:", "OUTPUT_FBC": "memory:"})
+    drawn = [f.geometry().area() for f in ctx.getMapLayer(res["OUTPUT_PLOTS"]).getFeatures()]
+    assert sum(drawn) <= holed.geometry().area() + 1, f"{sum(drawn):.0f} of {holed.geometry().area():.0f} m2"
+
     # District coupling is per building: a tall block south of a low one
     # shades it at noon; the tall one is not shaded; values differ by feature.
     district = polygon_layer("district", [

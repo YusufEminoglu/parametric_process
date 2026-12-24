@@ -880,7 +880,7 @@ class ProceduralShapeGrammarAlgorithm(QgsProcessingAlgorithm):
         )
 
     def processAlgorithm(self, parameters, context, feedback):
-        from .procedural_grammar import subdivide_parcel_block
+        from .procedural_grammar import subdivide_parcel_block_strategy
         source = self.parameterAsSource(parameters, 'INPUT', context)
         frontage = self.parameterAsDouble(parameters, 'FRONTAGE', context)
         if source is None:
@@ -909,7 +909,7 @@ class ProceduralShapeGrammarAlgorithm(QgsProcessingAlgorithm):
             if not ring:
                 continue
 
-            sublots = subdivide_parcel_block(ring, target_frontage=frontage)
+            sublots = subdivide_parcel_block_strategy(ring, 'frontage', target_frontage=frontage)
 
             s_idx = 0
             for lot_ring in sublots:
@@ -1177,15 +1177,16 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
             "<i>radial</i> (pie-slice sectors from the centroid, produces Beaux-Arts "
             "radial compositions), <i>hybrid</i> (perimeter edge + grid interior, "
             "produces mixed fabric with street-facing continuity and interior density). "
-            "<b>Land coverage:</b> frontage, grid and organic plots cover the whole block. "
+            "<b>Land coverage:</b> frontage, grid, organic and hybrid divide the whole block (in hybrid an "
+            "interior too small for plots stays open). "
             "Grid rows are parallel to the longest edge of the block and end at its boundary; where "
             "a cut would leave a sliver, fewer and larger plots are made. Perimeter leaves the courtyard without a plot: with the default depth "
-            "the plots take about a third of a rectangular block. Radial plots fill the circle that "
+            "the plots take about a third of a rectangular block and more of an L or U shape. Radial plots fill the circle that "
             "fits in the block around a small plaza, about half of a 120 x 80 m block; the corners "
-            "stay open. Hybrid fills the interior of the perimeter plots with a grid parallel to the "
-            "longest edge; only an interior too small for plots stays open. When a strategy makes more "
-            "plots than the block typology allows, the largest are kept and the rest of the land has "
-            "no plot. "
+            "stay open. A block whose centre lies outside it (a U shape) is split by frontage instead. "
+            "<b>Plot limit:</b> the output does not always cover what the strategy divides. When there are "
+            "more plots than the block typology allows, only the largest are kept and the rest of the land "
+            "has no plot; the log gives the number and share left out. "
             "Each strategy has independent parameters (target frontage, grid spacing, "
             "depth ratio, randomness, sectors, etc.). Plot count is constrained by the "
             "selected block typology's min/max range.</p>"
@@ -1321,6 +1322,7 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
         strategy = strategies_list[strategy_idx]
 
         from .ppud_pipeline import PpudPipeline
+        from .procedural_grammar import calculate_polygon_area
 
         features = list(source.getFeatures()) if source else []
         if not features:
@@ -1362,6 +1364,7 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
 
         feedback.pushInfo(f"Random seed: {seed}")
         total_blocks = len(features)
+        dropped_count, dropped_area, block_area = 0, 0.0, 0.0
 
         for b_idx, feature in enumerate(features):
             if feedback.isCanceled():
@@ -1388,6 +1391,10 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
                 "parent_block_id": str(feature.id()) if feature.id() else f"block_{b_idx+1}",
             })
 
+            dropped_count += result["summary"]["dropped_plot_count"]
+            dropped_area += result["summary"]["dropped_area_m2"]
+            block_area += calculate_polygon_area(ring)
+
             configured = result.get("stage2_configured", [])
             fabric_history = result.get("stage3_fabric", {}).get("fabric_history", [])
 
@@ -1405,8 +1412,10 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
                 plot_ring = cp.get("ring", [])
                 plot_geom = _plot_geometry(plot_ring, geom) if plot_ring else QgsGeometry()
                 if plot_geom.isEmpty():
-                    plot_geom = QgsGeometry(geom)
-                    plot_geom.convertToMultiType()
+                    # For example a plot inside a hole of the block. Never write the block instead.
+                    feedback.pushWarning(
+                        f"Block {b_idx + 1}: plot {cp.get('plot_id', '?')} has no land inside the block and is left out.")
+                    continue
 
                 new_f = QgsFeature(plot_fields)
                 new_f.setGeometry(plot_geom)
@@ -1439,5 +1448,12 @@ class PpudPipelineAlgorithm(QgsProcessingAlgorithm):
                 sink_fbc.addFeature(fbc_f, QgsFeatureSink.Flag.FastInsert)
 
             feedback.setProgress(int(((b_idx + 1) / total_blocks) * 100))
+
+        if dropped_count:
+            feedback.pushInfo(
+                f"Plot limit of {block_typology_name}: {dropped_count} smaller plots with "
+                f"{dropped_area:.0f} m2 ({dropped_area / max(1.0, block_area):.1%} of the block area) "
+                "were left out; this land has no plot in the output."
+            )
 
         return {'OUTPUT_PLOTS': dest_plots, 'OUTPUT_FBC': dest_fbc}

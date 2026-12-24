@@ -19,6 +19,21 @@ def open_ring(ring: List[Dict[str, float]]) -> List[Dict[str, float]]:
     return ring[:end]
 
 
+def clean_ring(ring: List[Dict[str, float]]) -> List[Dict[str, float]]:
+    """The ring without repeated corners (within 1 cm, less on tiny rings) and without a closing point."""
+    if len(ring) < 3:
+        return open_ring(ring)
+    xs, ys = [p["x"] for p in ring], [p["y"] for p in ring]
+    near = min(0.01, 1e-4 * math.hypot(max(xs) - min(xs), max(ys) - min(ys)))
+    out = []
+    for p in ring:
+        if not out or math.hypot(p["x"] - out[-1]["x"], p["y"] - out[-1]["y"]) > near:
+            out.append(p)
+    while len(out) > 1 and math.hypot(out[0]["x"] - out[-1]["x"], out[0]["y"] - out[-1]["y"]) <= near:
+        out.pop()
+    return out if len(out) >= 3 else open_ring(ring)
+
+
 def calculate_ring_centroid(ring: List[Dict[str, float]]) -> Tuple[float, float]:
     """Mean of the corners of a ring; a closing point does not count twice."""
     ring = open_ring(ring)
@@ -306,25 +321,30 @@ def subdivide_perimeter(
     side_est = math.sqrt(total_area)
     inset_distance = depth_ratio * side_est * 0.45
 
-    inset = _perimeter_inset(ring, inset_distance)
-    if inset is None or calculate_polygon_area(inset) < min_lot_area * 0.5:
+    laid_out = _perimeter_layout(ring, inset_distance, min_lot_area * 0.3)
+    if laid_out is None or calculate_polygon_area(laid_out[1]) < min_lot_area * 0.5:
         # Fallback: use frontage strategy if inset would consume too much
         return subdivide_parcel_block(ring, target_frontage=18.0, min_lot_area=min_lot_area)
+    return laid_out[0]
 
-    n = len(ring)
-    plots = []  # (corners on the street, corners on the courtyard), both in ring order
 
-    def between(a, b, t):
-        return {"x": a["x"] + t * (b["x"] - a["x"]), "y": a["y"] + t * (b["y"] - a["y"])}
+def _perimeter_layout(
+    ring: List[Dict[str, float]], distance: float, min_area: float
+) -> Tuple[List[List[Dict[str, float]]], List[Dict[str, float]]] | None:
+    """Plots along the edges of a block and the ring of the interior they leave.
 
-    for i in range(n):
-        p1, p2 = ring[i], ring[(i + 1) % n]
-        q1, q2 = inset[i], inset[(i + 1) % n]
-        num_splits = max(1, int(math.hypot(p2["x"] - p1["x"], p2["y"] - p1["y"]) / 18.0))
-        for s in range(num_splits):
-            t0, t1 = s / num_splits, (s + 1) / num_splits
-            plots.append(([between(p1, p2, t0), between(p1, p2, t1)],
-                          [between(q1, q2, t0), between(q1, q2, t1)]))
+    The depth is laid out on the main corners of the block, so rounded or chamfered
+    corners do not change it; the plots themselves end at the real boundary. None if
+    no layout keeps the plots inside the block and apart from each other.
+    """
+    for share in (0.75, 0.4, 0.0):
+        corners = _main_corners(ring, distance * share) if share else ring
+        inset = _perimeter_inset(corners, distance)
+        plots = _perimeter_plots(ring, corners, inset) if inset is not None else None
+        if plots is not None:
+            break
+    else:
+        return None
 
     def area(plot):
         return calculate_polygon_area(plot[0] + plot[1][::-1])
@@ -332,7 +352,7 @@ def subdivide_perimeter(
     # Join slivers to the smaller neighbour, so that no land is lost
     while len(plots) > 2:
         k = min(range(len(plots)), key=lambda i: area(plots[i]))
-        if area(plots[k]) >= min_lot_area * 0.3:
+        if area(plots[k]) >= min_area:
             break
         after = (k + 1) % len(plots)
         first = k if area(plots[after]) <= area(plots[k - 1]) else (k - 1) % len(plots)
@@ -341,25 +361,218 @@ def subdivide_perimeter(
         plots[first] = joined
         del plots[second]
 
-    return [_without_spikes(street + courtyard[::-1]) for street, courtyard in plots]
+    return [_without_spikes(street + courtyard[::-1]) for street, courtyard in plots], inset
+
+
+def _between(a: Dict[str, float], b: Dict[str, float], t: float) -> Dict[str, float]:
+    return {"x": a["x"] + t * (b["x"] - a["x"]), "y": a["y"] + t * (b["y"] - a["y"])}
+
+
+def _distance_to_segment(p: Dict[str, float], a: Dict[str, float], b: Dict[str, float]) -> float:
+    dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+    square = dx * dx + dy * dy
+    t = max(0.0, min(1.0, ((p["x"] - a["x"]) * dx + (p["y"] - a["y"]) * dy) / square)) if square else 0.0
+    return math.hypot(p["x"] - a["x"] - t * dx, p["y"] - a["y"] - t * dy)
+
+
+def _main_corners(ring: List[Dict[str, float]], tolerance: float) -> List[Dict[str, float]]:
+    """The ring without corner detail: roundings and chamfers become sharp corners again.
+
+    An edge shorter than the plot depth (4/3 of the tolerance) is replaced by the point
+    where its neighbours meet, or by its middle when it is a small step; corners on a
+    nearly straight line are dropped. No replaced corner is farther than tolerance from
+    the result.
+    """
+    turn = 1.0 if _signed_area(ring) > 0 else -1.0
+    limit = 1.6 * tolerance
+    nodes = [(p, [p]) for p in ring]  # a corner and the block corners it stands for
+
+    def fits(before, x, after, points, allowed):
+        return all(min(_distance_to_segment(p, before, x), _distance_to_segment(p, x, after)) <= allowed for p in points)
+
+    def replacement(i):
+        a, b = nodes[i][0], nodes[(i + 1) % len(nodes)][0]
+        before, after = nodes[i - 1][0], nodes[(i + 2) % len(nodes)][0]
+        points = nodes[i][1] + nodes[(i + 1) % len(nodes)][1]
+        turn_a, turn_b = turn * _cross(before, a, b), turn * _cross(a, b, after)
+        if turn_a * turn_b <= 0:
+            x = _between(a, b, 0.5)
+        else:
+            ux, uy, vx, vy = a["x"] - before["x"], a["y"] - before["y"], after["x"] - b["x"], after["y"] - b["y"]
+            det = ux * vy - uy * vx
+            if abs(det) < 1e-9:
+                return None
+            t = ((b["x"] - a["x"]) * vy - (b["y"] - a["y"]) * vx) / det
+            s = ((b["x"] - a["x"]) * uy - (b["y"] - a["y"]) * ux) / det
+            if t < 0 or s > 0:  # the neighbours do not meet beyond this edge
+                return None
+            x = {"x": a["x"] + t * ux, "y": a["y"] + t * uy}
+            if _distance_to_segment(x, a, b) > tolerance:
+                return None
+        return (x, points) if fits(before, x, after, points, tolerance) else None
+
+    kept = set()  # short edges that cannot be replaced
+    while len(nodes) > 4:
+        best = None
+        for i, (a, _) in enumerate(nodes):
+            b = nodes[(i + 1) % len(nodes)][0]
+            length = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+            if length < limit and (best is None or length < best[0]) and (id(a), id(b)) not in kept:
+                best = (length, i)
+        if best is None:
+            break
+        i = best[1]
+        new = replacement(i)
+        if new is None:
+            kept.add((id(nodes[i][0]), id(nodes[(i + 1) % len(nodes)][0])))
+            continue
+        kept.clear()
+        nodes[i] = new
+        del nodes[(i + 1) % len(nodes)]
+
+    i = 0
+    while len(nodes) > 4 and i < len(nodes):  # corners on a nearly straight line
+        before, after = nodes[i - 1], nodes[(i + 1) % len(nodes)]
+        points = before[1] + nodes[i][1]
+        if all(_distance_to_segment(p, before[0], after[0]) <= 0.1 * tolerance for p in points[1:]):
+            nodes[i - 1] = (before[0], points)
+            del nodes[i]
+        else:
+            i += 1
+    return [p for p, _ in nodes]
+
+
+def _perimeter_plots(
+    ring: List[Dict[str, float]], corners: List[Dict[str, float]], inset: List[Dict[str, float]]
+) -> List[Tuple[List[Dict[str, float]], List[Dict[str, float]]]] | None:
+    """Plots of about 18 m along each edge between two corners.
+
+    Returns (corners on the street, corners on the courtyard) per plot, in ring order.
+    The street side is the real block boundary between two side lines. None if a side
+    line does not meet the boundary exactly once or the inset leaves the block; without
+    that, plots could overlap or reach outside.
+    """
+    n = len(corners)
+    sides = []  # (point on the edge between corners, point on the inset)
+    for i in range(n):
+        p1, p2, q1, q2 = corners[i], corners[(i + 1) % n], inset[i], inset[(i + 1) % n]
+        count = max(1, int(math.hypot(p2["x"] - p1["x"], p2["y"] - p1["y"]) / 18.0))
+        sides += [(_between(p1, p2, s / count), _between(q1, q2, s / count)) for s in range(count)]
+    following = sides[1:] + sides[:1]
+    if corners is ring:
+        return [([p1, p2], [q1, q2]) for (p1, q1), (p2, q2) in zip(sides, following)]
+
+    # Extend the side lines outwards until the real boundary lies between inset and outset
+    turn = 1.0 if _signed_area(ring) > 0 else -1.0
+    depth = min(turn * _cross(corners[i], corners[(i + 1) % n], inset[i])
+                / max(1e-9, math.hypot(corners[(i + 1) % n]["x"] - corners[i]["x"],
+                                       corners[(i + 1) % n]["y"] - corners[i]["y"])) for i in range(n))
+    if depth <= 0:
+        return None
+    middles = [_between(a, b, 0.5) for a, b in zip(ring, ring[1:] + ring[:1])]
+    away = max(min(_distance_to_segment(p, a, b) for a, b in zip(corners, corners[1:] + corners[:1]))
+               for p in ring + middles)
+    reach = -(1.1 * away / depth + 0.01)
+    outset = [_between(p, q, reach) for p, q in zip(corners, inset)]
+    if not _inset_is_sound(outset, inset) or _rings_cross(ring, outset) or _rings_cross(ring, inset):
+        return None
+    if not _is_inside(inset[0], ring) or not _is_inside(ring[0], outset):
+        return None
+
+    m = len(ring)
+    hits = []
+    for p, q in sides:
+        o = _between(p, q, reach)
+        across = [_cross(o, q, r) for r in ring]
+        found = []
+        for j in range(m):
+            c1, c2 = across[j], across[(j + 1) % m]
+            if (c1 > 0) != (c2 > 0):
+                at = c1 / (c1 - c2)
+                x = _between(ring[j], ring[(j + 1) % m], at)
+                if (x["x"] - o["x"]) * (x["x"] - q["x"]) + (x["y"] - o["y"]) * (x["y"] - q["y"]) <= 0:
+                    found.append((j + at, x))
+        if len(found) != 1:
+            return None
+        hits.append(found[0])
+    steps = [(b[0] - a[0]) % m for a, b in zip(hits, hits[1:] + hits[:1])]
+    if abs(sum(steps) - m) > 1e-6:
+        return None
+
+    plots = []
+    for (at, start), (_, end), step, (_, q1), (_, q2) in zip(hits, hits[1:] + hits[:1], steps, sides, following):
+        street = [start]
+        j = math.floor(at) + 1
+        while j < at + step:
+            street.append(ring[j % m])
+            j += 1
+        plots.append((street + [end], [q1, q2]))
+    return plots
+
+
+def _segments_cross(a, b, c, d) -> bool:
+    return (_cross(a, b, c) > 0) != (_cross(a, b, d) > 0) and (_cross(c, d, a) > 0) != (_cross(c, d, b) > 0)
+
+
+def _rings_cross(first: List[Dict[str, float]], second: List[Dict[str, float]]) -> bool:
+    return any(_segments_cross(a, b, c, d) for a, b in zip(first, first[1:] + first[:1])
+               for c, d in zip(second, second[1:] + second[:1]))
+
+
+def _is_inside(p: Dict[str, float], ring: List[Dict[str, float]]) -> bool:
+    inside = False
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        if (a["y"] > p["y"]) != (b["y"] > p["y"]) and (
+                p["x"] < a["x"] + (p["y"] - a["y"]) * (b["x"] - a["x"]) / (b["y"] - a["y"])):
+            inside = not inside
+    return inside
+
+
+def point_inside_ring(ring: List[Dict[str, float]]) -> Tuple[float, float]:
+    """The mean of the corners, or a point inside the ring where that falls outside.
+
+    That point is the middle of the longest stretch of the ring's interior on the
+    horizontal or vertical line through the mean of the corners.
+    """
+    cx, cy = calculate_ring_centroid(ring)
+    if len(ring) < 3 or _is_inside({"x": cx, "y": cy}, ring):
+        return cx, cy
+    best = (0.0, cx, cy)
+    for along, across, level in (("x", "y", cy), ("y", "x", cx)):
+        meets = sorted(a[along] + (level - a[across]) * (b[along] - a[along]) / (b[across] - a[across])
+                       for a, b in zip(ring, ring[1:] + ring[:1]) if (a[across] > level) != (b[across] > level))
+        for start, end in zip(meets[::2], meets[1::2]):
+            middle = (start + end) / 2.0
+            best = max(best, (end - start, middle, cy) if along == "x" else (end - start, cx, middle))
+    return best[1], best[2]
 
 
 def _perimeter_inset(ring: List[Dict[str, float]], distance: float) -> List[Dict[str, float]] | None:
     """Inner boundary of the perimeter plots, one corner per block corner.
 
-    The corners move towards the block centre. On a concave block (an L or U shape)
-    that can leave the block, so the edges are moved inwards in parallel instead. The
-    depth is reduced until the plots between both rings do not overlap; None if there
-    is no such depth.
+    On a convex block the corners move towards the block centre. On a concave block (an
+    L or U shape) that can leave the block, so the edges are moved inwards in parallel
+    instead, by at most three quarters of the depth at which the plots would meet. None
+    if the edges cannot be moved at all.
     """
-    if _inset_is_sound(ring, inset := offset_ring_inward(ring, distance)):
-        return inset
-    for _ in range(8):
-        inset = _parallel_inset(ring, distance)
-        if inset is not None and _inset_is_sound(ring, inset):
+    turn = 1.0 if _signed_area(ring) > 0 else -1.0
+    if all(turn * _cross(ring[i - 1], p, ring[(i + 1) % len(ring)]) >= 0 for i, p in enumerate(ring)):
+        inset = offset_ring_inward(ring, distance)
+        if _inset_is_sound(ring, inset):
             return inset
-        distance *= 0.75
-    return None
+
+    def moved(by):
+        inset = _parallel_inset(ring, by)
+        return inset if inset is not None and _inset_is_sound(ring, inset) else None
+
+    low, high = 0.0, distance / 0.75
+    if moved(high) is None:
+        for _ in range(20):
+            middle = (low + high) / 2.0
+            low, high = (middle, high) if moved(middle) is not None else (low, middle)
+    else:
+        low = high
+    return moved(0.75 * low) if low > 1e-3 * distance else None
 
 
 def _cross(a: Dict[str, float], b: Dict[str, float], c: Dict[str, float]) -> float:
@@ -512,13 +725,17 @@ def subdivide_radial(
     Creates a small central plaza/courtyard (inner radius) with radiating plots.
     The outer radius is computed as the minimum distance from centroid to ring edges
     so that all plots stay within the block. The plaza and the land outside that
-    circle (the corners of the block) are not returned as plots.
+    circle (the corners of the block) are not returned as plots. On a block whose
+    centre lies outside it (a U shape), or with no room for the sectors, the block is
+    split by frontage instead.
     """
     total_area = calculate_polygon_area(ring)
     if total_area < min_lot_area * 3.0 or len(ring) < 3:
         return [ring]
 
     cx, cy = calculate_ring_centroid(ring)
+    if not _is_inside({"x": cx, "y": cy}, ring):
+        return subdivide_parcel_block(ring, min_lot_area=min_lot_area)
 
     # Compute outer radius as the minimum distance from centroid to any edge
     # so radial plots stay fully inside the block
@@ -560,7 +777,7 @@ def subdivide_radial(
         if calculate_polygon_area(lot_ring) >= min_lot_area * 0.4:
             sublots.append(lot_ring)
 
-    return sublots if sublots else [ring]
+    return sublots if sublots else subdivide_parcel_block(ring, min_lot_area=min_lot_area)
 
 
 def subdivide_hybrid(
@@ -584,7 +801,8 @@ def subdivide_hybrid(
 
     # Step 1: Extract perimeter plots
     side_est = math.sqrt(total_area)
-    inset = _perimeter_inset(ring, perimeter_depth_ratio * side_est * 0.45) or []
+    laid_out = _perimeter_layout(ring, perimeter_depth_ratio * side_est * 0.45, min_lot_area * 0.3)
+    inset = laid_out[1] if laid_out else []
     inset_area = calculate_polygon_area(inset)
 
     perimeter_plots = subdivide_perimeter(ring, perimeter_depth_ratio, min_lot_area)
@@ -634,7 +852,7 @@ def subdivide_parcel_block_strategy(
         List of sub-lot polygon rings.
     """
     strategy_fn = SUBDIVISION_STRATEGIES.get(strategy, subdivide_parcel_block)
-    ring = open_ring(ring)
+    ring = clean_ring(ring)
 
     # Filter params to only those accepted by the strategy function
     import inspect

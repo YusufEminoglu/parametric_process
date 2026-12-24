@@ -446,6 +446,8 @@ def _node_ppud_pipeline(state: Dict[str, Any], params: Dict[str, Any], _: Dict[s
     result["ppud_summary"] = {
         "processed_features": len(results),
         "plot_count": sum(item["summary"]["plot_count"] for item in results),
+        "dropped_plot_count": sum(item["summary"]["dropped_plot_count"] for item in results),
+        "dropped_area_m2": round(sum(item["summary"]["dropped_area_m2"] for item in results), 1),
         "total_gfa_m2": round(sum(item["summary"]["total_gfa_m2"] for item in results), 1),
     }
     return result

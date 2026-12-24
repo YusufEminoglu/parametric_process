@@ -7027,6 +7027,7 @@ async function runPpudPipeline() {
             const summary = data.results[0]?.summary || {};
             showToast(
                 `PPUD: ${summary.plot_count || '?'} plots, ` +
+                (summary.dropped_plot_count ? `${summary.dropped_plot_count} over the plot limit left out (${Math.round(summary.dropped_area_share * 100)} % of the block), ` : '') +
                 `FAR ${summary.site_far || '?'}, ` +
                 `Diversity ${summary.final_typology_diversity || '?'}, ` +
                 `seed ${data.seed ?? '?'}`,

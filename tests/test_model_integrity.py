@@ -7,6 +7,7 @@ of an exported file format, and the origin check of the local server.
 """
 import json
 import math
+import random
 import unittest
 import urllib.error
 import urllib.request
@@ -190,6 +191,87 @@ class StrategyDefaultsTests(unittest.TestCase):
         PpudPipeline(seed=1).stage1_plot_layout(_ring((0, 0), (25, 0), (25, 20), (0, 20)), strategy="grid")
         after = [p["ring"] for p in PpudPipeline(seed=1).stage1_plot_layout(block, strategy="frontage")]
         self.assertEqual(before, after)
+
+
+U_BLOCK = _ring((0, 0), (120, 0), (120, 90), (80, 90), (80, 35), (40, 35), (40, 90), (0, 90))
+
+
+def _cut_corners(ring, radius, steps):
+    """The ring with every corner rounded in ``steps`` pieces, or chamfered with one."""
+    out = []
+    for before, p, after in zip(ring[-1:] + ring[:-1], ring, ring[1:] + ring[:1]):
+        la = math.hypot(before["x"] - p["x"], before["y"] - p["y"])
+        lb = math.hypot(after["x"] - p["x"], after["y"] - p["y"])
+        r = min(radius, 0.4 * la, 0.4 * lb)
+        for k in range(steps + 1):  # a quadratic curve between the two tangent points
+            t = k / steps
+            wa, wb = (1 - t) ** 2 * r / la, t ** 2 * r / lb
+            out.append({axis: p[axis] + wa * (before[axis] - p[axis]) + wb * (after[axis] - p[axis]) for axis in "xy"})
+    return out
+
+
+class IrregularBlockTests(unittest.TestCase):
+    def _random_blocks(self, rng):
+        w, h, a, b = rng.uniform(100, 200), rng.uniform(90, 180), rng.uniform(35, 50), rng.uniform(35, 45)
+        yield "rectangle", _ring((0, 0), (w, 0), (w, h), (0, h))
+        yield "L", _ring((0, 0), (w, 0), (w, b), (a, b), (a, h), (0, h))
+        w += 40
+        yield "U", _ring((0, 0), (w, 0), (w, h), (w - a, h), (w - a, b), (a, b), (a, h), (0, h))
+        yield "T", _ring((0, h - b), (45, h - b), (45, 0), (45 + a, 0), (45 + a, h - b), (w, h - b), (w, h), (0, h))
+        yield "notched", _ring((0, 0), (w, 0), (w, h), (80, h), (80, h - 9), (62, h - 9), (62, h), (0, h))
+        yield "star", _ring(*[(rng.uniform(45, 85) * math.cos(k * 0.7), rng.uniform(45, 85) * math.sin(k * 0.7))
+                              for k in range(9)])
+
+    def test_plots_stay_inside_and_depth_does_not_depend_on_corner_detail(self):
+        rng = random.Random(5)
+        for _ in range(8):
+            angle = rng.uniform(0, 180)
+            for name, block in self._random_blocks(rng):
+                sharp = {}
+                for detail, ring in (("sharp", block), ("rounded", _cut_corners(block, 5, 6)),
+                                     ("chamfered", _cut_corners(block, 0.5, 1)),
+                                     ("repeated", [p for p in block for _ in (0, 1)])):
+                    area = calculate_polygon_area(ring)
+                    for strategy in ("perimeter", "hybrid", "grid", "radial"):
+                        with self.subTest(block=name, detail=detail, strategy=strategy, angle=angle):
+                            plots = subdivide_parcel_block_strategy(_turned(ring, angle), strategy)
+                            local = [_turned([{"x": p["x"] - 5e5, "y": p["y"] - 4.25e6} for p in plot], -angle, 0, 0)
+                                     for plot in plots]
+                            for i in range(-6, 18):
+                                for j in range(-6, 15):
+                                    x, y = i * 13 + 1.013, j * 13 + 2.517
+                                    self.assertLessEqual(sum(_inside(p, x, y) for p in local), int(_inside(ring, x, y)))
+                            cover = sum(map(calculate_polygon_area, plots)) / area
+                            if strategy in ("hybrid", "grid"):
+                                self.assertAlmostEqual(cover, 1.0, places=3)
+                            if strategy == "perimeter":
+                                self.assertAlmostEqual(cover, sharp.setdefault(strategy, cover), delta=0.06)
+
+    def test_repeated_corner_keeps_the_plan(self):
+        clean = _ring((0, 0), (120, 0), (120, 80), (0, 80))
+        double = _ring((0, 0), (120, 0), (120, 80), (120, 80), (0, 80))
+        for strategy, count in (("perimeter", 20), ("hybrid", 32), ("grid", 12), ("radial", 8), ("frontage", 6)):
+            plots = subdivide_parcel_block_strategy(double, strategy)
+            self.assertEqual(len(plots), count, strategy)
+            self.assertEqual(plots, subdivide_parcel_block_strategy(clean, strategy))
+
+    def test_radial_uses_frontage_when_the_centre_is_outside(self):
+        plots = subdivide_parcel_block_strategy(U_BLOCK, "radial")
+        self.assertGreater(len(plots), 1)
+        self.assertAlmostEqual(sum(map(calculate_polygon_area, plots)), 8600.0, places=6)
+
+    def test_plot_centre_lies_inside_the_plot(self):
+        plots = PpudPipeline(seed=1).stage1_plot_layout(U_BLOCK, strategy="frontage", strategy_params={"target_frontage": 200.0})
+        self.assertEqual(len(plots), 1)
+        self.assertTrue(_inside(U_BLOCK, plots[0]["centroid_x"], plots[0]["centroid_y"]), plots[0])
+
+    def test_pipeline_reports_the_plots_over_the_limit(self):
+        # 32 hybrid plots on 9,600 m2; PerimeterBlock keeps the 12 largest
+        result = run_ppud_pipeline(_ring((0, 0), (120, 0), (120, 80), (0, 80)), "hybrid", seed=1)
+        summary = result["summary"]
+        self.assertEqual((summary["plot_count"], summary["dropped_plot_count"]), (12, 20))
+        self.assertAlmostEqual(summary["total_area_m2"] + summary["dropped_area_m2"], 9600.0, delta=2.0)
+        self.assertAlmostEqual(summary["dropped_area_share"], summary["dropped_area_m2"] / 9600.0, places=3)
 
 
 class LotCentreTests(unittest.TestCase):
